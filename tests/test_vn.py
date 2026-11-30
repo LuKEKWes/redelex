@@ -6,6 +6,7 @@
 import pytest
 import torch
 from torch_geometric.loader import NeighborLoader
+from torch_geometric.nn import SAGEConv
 
 from redelex.data.virtual_nodes import (
     VirtualNodeConfig,
@@ -174,6 +175,50 @@ def test_virtual_node_transform_with_loader(hetero_graph):
     assert torch.equal(batch["VN_visits"].batch[vn_src], batch["VN_users"].batch[vn_dst])
 
     batch.validate()
+
+
+def test_hetero_vn_conv_schemes(hetero_graph):
+    """Test HeteroVNConv for both synchronous ('vn') and asynchronous ('vn_g') schemes."""
+    data, _ = hetero_graph
+    K = 2
+    config = VirtualNodeConfig(
+        scope="per_table",
+        num_vns_per_scope=K,
+        vn_graph_type="schema",
+        node_connectivity="all",
+    )
+    data, _ = add_virtual_nodes_to_data(data, config)
+
+    channels = 16
+    x_dict = {nt: torch.randn(data[nt].tf.num_rows, channels) for nt in data.node_types}
+
+    # Build HeteroVNConv layer with same weigths for vn and vn_g
+    torch.manual_seed(42)
+    conv_vn = {et: SAGEConv((channels, channels), channels) for et in data.edge_types}
+    layer_vn = HeteroVNConv(conv_vn, scheme="vn", aggr="sum")
+
+    torch.manual_seed(42)
+    conv_vng = {et: SAGEConv((channels, channels), channels) for et in data.edge_types}
+    layer_vng = HeteroVNConv(conv_vng, scheme="vn_g", aggr="sum")
+
+    out_vn = layer_vn(x_dict, data.edge_index_dict)
+    out_vng = layer_vng(x_dict, data.edge_index_dict)
+
+    # Both schemes should preserve node types and tensor shapes
+    assert set(out_vn.keys()) == set(data.node_types)
+    assert set(out_vng.keys()) == set(data.node_types)
+    for nt in data.node_types:
+        assert out_vn[nt].shape == (data[nt].tf.num_rows, channels)
+        assert out_vng[nt].shape == (data[nt].tf.num_rows, channels)
+
+    # vn_g should produce different outputs in 1 layer than vn
+    assert not torch.allclose(out_vn["users"], out_vng["users"])
+    assert not torch.allclose(out_vn["VN_users"], out_vng["VN_users"])
+
+    # Invalid scheme should raise ValueError
+    layer_bad = HeteroVNConv(conv_vn, scheme="bogos_binted")
+    with pytest.raises(ValueError, match="Unknown scheme"):
+        layer_bad(x_dict, data.edge_index_dict)
 
 
 @pytest.mark.skip(reason="Skeleton: implementation pending")
