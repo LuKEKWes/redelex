@@ -1,11 +1,5 @@
-"""Experiment configurations and hyperparameter grids for Virtual Node ablations.
-
-Defines preset configurations for testing:
-- Baselines without virtual nodes.
-- Virtual node topologies (single global VN, multi-VN clique/ring, per-table schema-graph VNs).
-- Connectivity patterns between database entities and VNs.
-- Message passing schemes (synchronous `VN` vs. asynchronous heterogeneous `VN_G`)
-  and local base convolutions (isotropic `SAGEConv` vs. anisotropic `ResGatedGraphConv`).
+"""
+Experiment configurations for GNN testing with VNs
 """
 
 from dataclasses import dataclass

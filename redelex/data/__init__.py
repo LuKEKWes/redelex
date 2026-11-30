@@ -3,6 +3,7 @@ from .semantic_schema import guess_column_stype, guess_schema, guess_table_stype
 from .stats import TensorStatType, make_tensor_stats_dict
 from .tabular import make_tensor_frame
 from .text_embedder import GloveTextEmbedder, PotionTextEmbedder, TextEmbedder
+from .virtual_nodes import VirtualNodeConfig, add_virtual_nodes_to_data
 
 __all__ = [
     "make_pkey_fkey_graph",
@@ -15,4 +16,6 @@ __all__ = [
     "TextEmbedder",
     "GloveTextEmbedder",
     "PotionTextEmbedder",
+    "VirtualNodeConfig",
+    "add_virtual_nodes_to_data",
 ]

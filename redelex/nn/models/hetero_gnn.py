@@ -1,15 +1,16 @@
 """Heterogeneous GNN backbone supporting Virtual Node message passing schemes.
-
-Provides a modular heterogeneous GNN architecture (compatible with SAGEConv,
-anisotropic gated convolutions like ResGatedGraphConv, or GATConv) that operates
-over `HeteroData` graphs enriched with virtual nodes using `HeteroVNConv`.
+- compatible with SAGEConv and anisotropic ResGatedGraphConv (impl of GatedGCN from paper) and GATConv
+- synchronous and asynchronous MP schemes
 """
 
 from typing import Dict, List, Literal, Optional
 
 import torch
 from torch import Tensor
+from torch_geometric.nn import GATConv, MessagePassing, ResGatedGraphConv, SAGEConv
 from torch_geometric.typing import EdgeType, NodeType
+
+from redelex.nn.layers import HeteroVNConv
 
 
 class HeteroVNGNN(torch.nn.Module):
@@ -21,9 +22,14 @@ class HeteroVNGNN(torch.nn.Module):
         edge_types: List[EdgeType],
         channels: int,
         num_layers: int = 2,
+        # sage -> izotropic (mean/sum)
+        # gated -> impl of GatedGCN from the paper (basic attention 0/1?)
+        # gat -> learnable attention (softmax over neighbors)
         conv_type: Literal["sage", "gated", "gat"] = "sage",
         vn_scheme: Literal["vn", "vn_g"] = "vn_g",
         aggr: str = "mean",
+        with_norm: bool = True,
+        with_residuals: bool = True,
     ):
         super().__init__()
         self.channels = channels
@@ -31,9 +37,46 @@ class HeteroVNGNN(torch.nn.Module):
         self.conv_type = conv_type
         self.vn_scheme = vn_scheme
         self.aggr = aggr
+        self.with_norm = with_norm
+        self.with_residuals = with_residuals
+
+        self.convs = torch.nn.ModuleList()
+        for _ in range(num_layers):
+            edge_convs: Dict[EdgeType, MessagePassing] = {
+                edge_type: self._build_edge_conv() for edge_type in edge_types
+            }
+            self.convs.append(HeteroVNConv(convs=edge_convs, scheme=vn_scheme, aggr=aggr))
+
+        self.norms = None
+        if with_norm:
+            self.norms = torch.nn.ModuleList()
+            for _ in range(num_layers):
+                norm_dict = torch.nn.ModuleDict(
+                    {node_type: torch.nn.LayerNorm(channels) for node_type in node_types}
+                )
+                self.norms.append(norm_dict)
+
+        self.reset_parameters()
+
+    def _build_edge_conv(self) -> MessagePassing:
+        if self.conv_type == "sage":
+            return SAGEConv((self.channels, self.channels), self.channels, aggr=self.aggr)
+        elif self.conv_type == "gated":
+            return ResGatedGraphConv((self.channels, self.channels), self.channels)
+        elif self.conv_type == "gat":
+            return GATConv(
+                (self.channels, self.channels), self.channels, heads=1, add_self_loops=False
+            )
+        else:
+            raise ValueError(f"Unknown conv_type: {self.conv_type}")
 
     def reset_parameters(self):
-        raise NotImplementedError
+        for conv in self.convs:
+            conv.reset_parameters()
+        if self.with_norm and self.norms is not None:
+            for norm_dict in self.norms:
+                for norm in norm_dict.values():
+                    norm.reset_parameters()
 
     def forward(
         self,
@@ -42,4 +85,18 @@ class HeteroVNGNN(torch.nn.Module):
         num_sampled_nodes_dict: Optional[Dict[NodeType, List[int]]] = None,
         num_sampled_edges_dict: Optional[Dict[EdgeType, List[int]]] = None,
     ) -> Dict[NodeType, Tensor]:
-        raise NotImplementedError
+        for layer in range(self.num_layers):
+            x_dict_next = self.convs[layer](x_dict, edge_index_dict)
+            for node_type in x_dict:
+                x = x_dict_next.get(node_type)
+                if x is None:
+                    x_dict_next[node_type] = x_dict[node_type]
+                    continue
+                if self.with_residuals:
+                    x = x + x_dict[node_type]
+                if self.with_norm and self.norms is not None:
+                    x = self.norms[layer][node_type](x)
+                x_dict_next[node_type] = x
+            x_dict = x_dict_next
+
+        return x_dict

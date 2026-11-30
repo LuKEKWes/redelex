@@ -221,7 +221,46 @@ def test_hetero_vn_conv_schemes(hetero_graph):
         layer_bad(x_dict, data.edge_index_dict)
 
 
-@pytest.mark.skip(reason="Skeleton: implementation pending")
-def test_hetero_vn_gnn_forward(hetero_graph):
+@pytest.mark.parametrize("conv_type", ["sage", "gated", "gat"])
+@pytest.mark.parametrize("vn_scheme", ["vn", "vn_g"])
+def test_hetero_vn_gnn_forward(hetero_graph, conv_type, vn_scheme):
     """Test forward pass of HeteroVNGNN for both 'VN' and 'vn_g' schemes."""
-    pass
+    data, _ = hetero_graph
+    K = 2
+    config = VirtualNodeConfig(
+        scope="per_table",
+        num_vns_per_scope=K,
+        vn_graph_type="schema",
+        node_connectivity="all",
+    )
+    data, _ = add_virtual_nodes_to_data(data, config)
+
+    channels = 16
+    x_dict = {
+        nt: torch.randn(data[nt].tf.num_rows, channels, requires_grad=True)
+        for nt in data.node_types
+    }
+
+    num_layers = 2
+    model = HeteroVNGNN(
+        node_types=data.node_types,
+        edge_types=data.edge_types,
+        channels=channels,
+        num_layers=num_layers,
+        conv_type=conv_type,
+        vn_scheme=vn_scheme,
+        with_norm=True,
+        with_residuals=True,
+    )
+
+    out_dict = model(x_dict, data.edge_index_dict)
+
+    assert set(out_dict.keys()) == set(data.node_types)
+    for nt in data.node_types:
+        assert out_dict[nt].shape == (data[nt].tf.num_rows, channels)
+
+    # Verify backward pass
+    loss = out_dict["users"].sum()
+    loss.backward()
+    assert x_dict["users"].grad is not None
+    assert x_dict["visits"].grad is not None
