@@ -43,7 +43,8 @@ class HeteroVNGNN(torch.nn.Module):
         self.convs = torch.nn.ModuleList()
         for _ in range(num_layers):
             edge_convs: Dict[EdgeType, MessagePassing] = {
-                edge_type: self._build_edge_conv() for edge_type in edge_types
+                edge_type: self._build_edge_conv(edge_type=edge_type)
+                for edge_type in edge_types
             }
             self.convs.append(HeteroVNConv(convs=edge_convs, scheme=vn_scheme, aggr=aggr))
 
@@ -58,7 +59,11 @@ class HeteroVNGNN(torch.nn.Module):
 
         self.reset_parameters()
 
-    def _build_edge_conv(self) -> MessagePassing:
+    def _build_edge_conv(self, edge_type: EdgeType) -> MessagePassing:
+        # For VNs edges use mean aggeregation, TODO: maybe change, so i can choose conv for VNs aswell
+        if edge_type[0].startswith("VN") or edge_type[2].startswith("VN"):
+            return SAGEConv((self.channels, self.channels), self.channels, aggr="mean")
+
         if self.conv_type == "sage":
             return SAGEConv((self.channels, self.channels), self.channels, aggr=self.aggr)
         elif self.conv_type == "gated":

@@ -8,6 +8,9 @@ import torch
 from torch_geometric.loader import NeighborLoader
 from torch_geometric.nn import SAGEConv
 
+from experiments.virtual_nodes.configs import VNExperimentConfig
+from experiments.virtual_nodes.models import VNModel
+from experiments.virtual_nodes.utils import prepare_vn_data_and_loaders
 from redelex.data.virtual_nodes import (
     VirtualNodeConfig,
     add_virtual_nodes_to_data,
@@ -17,7 +20,7 @@ from redelex.nn.layers.vn_conv import HeteroVNConv
 from redelex.nn.models.hetero_gnn import HeteroVNGNN
 from redelex.transforms.virtual_node import AddVirtualNodesTransform
 
-from .helpers import N_USERS, N_VISITS
+from .helpers import N_USERS, N_VISITS, UserTemporalBinaryTask
 
 
 def test_add_single_global_vn(hetero_graph):
@@ -264,3 +267,59 @@ def test_hetero_vn_gnn_forward(hetero_graph, conv_type, vn_scheme):
     loss.backward()
     assert x_dict["users"].grad is not None
     assert x_dict["visits"].grad is not None
+
+
+@pytest.mark.parametrize("vn_application", ["none", "static", "batch_transform"])
+def test_vn_model_and_loaders_end_to_end(hetero_graph, synthetic_dataset, vn_application):
+    """End-to-end test of prepare_vn_data_and_loaders and VNModel on a temporal taks"""
+    data, col_stats_dict = hetero_graph
+    task = UserTemporalBinaryTask(synthetic_dataset)
+
+    vn_config = VirtualNodeConfig(
+        scope="per_table",
+        num_vns_per_scope=2,
+        vn_graph_type="schema",
+        node_connectivity="all",
+    )
+    exp_config = VNExperimentConfig(
+        dataset_name="synthetic",
+        task_name="user-temporal-binary",
+        vn_config=vn_config,
+        vn_application=vn_application,
+        conv_type="gated",
+        vn_scheme="vn_g",
+        channels=16,
+        num_layers=2,
+        batch_size=4,
+    )
+
+    model_data, model_col_stats, loader_dict = prepare_vn_data_and_loaders(
+        data=data,
+        task=task,
+        col_stats_dict=col_stats_dict,
+        exp_config=exp_config,
+        num_neighbors=4,
+    )
+
+    model = VNModel(
+        data=model_data,
+        col_stats_dict=model_col_stats,
+        num_layers=exp_config.num_layers,
+        channels=exp_config.channels,
+        out_channels=1,
+        tabular_model="linear",
+        conv_type=exp_config.conv_type,
+        vn_scheme=exp_config.vn_scheme,
+        norm="layer_norm",
+    )
+
+    batch = next(iter(loader_dict["train"]))
+    pred = model(batch, task.entity_table)
+
+    expected_bacth_size = batch[task.entity_table].batch_size
+    assert pred.shape == (expected_bacth_size, 1)
+
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(
+        pred.view(-1), batch[task.entity_table].y.float()
+    )
+    loss.backward()

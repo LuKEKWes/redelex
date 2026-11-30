@@ -23,17 +23,6 @@ from torch_geometric.transforms import Compose
 
 from relbench.modeling.graph import get_node_train_table_input
 from relbench.base import Database, BaseTask as RelbenchTask, TaskType
-from relbench.metrics import (
-    accuracy,
-    average_precision,
-    f1,
-    macro_f1,
-    mae,
-    micro_f1,
-    mse,
-    r2,
-    roc_auc,
-)
 
 from redelex.data import (
     TextEmbedder,
@@ -51,6 +40,16 @@ from redelex.transforms import AddVirtualNodesTransform
 from redelex.utils.datetime import convert_timedelta
 from redelex.utils.merge import merge_tf
 from experiments.virtual_nodes.configs import VNExperimentConfig
+
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    f1_score,
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
+    roc_auc_score,
+)
 
 
 def get_text_embedder(
@@ -100,16 +99,51 @@ def get_cache_path(dataset_name: str, task_name: str, cache_dir: str):
     else:
         raise ValueError(f"Task type {type(task)} is unsupported")
 
+def accuracy(y_true, y_pred):
+    if y_pred.ndim == 1:
+        return float(accuracy_score(y_true, y_pred >= 0.5))
+    return float(accuracy_score(y_true, y_pred.argmax(axis=-1)))
+
+
+def f1(y_true, y_pred):
+    return float(f1_score(y_true, y_pred >= 0.5, zero_division=0))
+
+
+def macro_f1(y_true, y_pred):
+    return float(f1_score(y_true, y_pred.argmax(axis=-1), average="macro", zero_division=0))
+
+
+def micro_f1(y_true, y_pred):
+    return float(f1_score(y_true, y_pred.argmax(axis=-1), average="micro", zero_division=0))
+
+
+def roc_auc(y_true, y_pred):
+    return float(roc_auc_score(y_true, y_pred))
+
+
+def average_precision(y_true, y_pred):
+    return float(average_precision_score(y_true, y_pred))
+
+
+def mae(y_true, y_pred):
+    return float(mean_absolute_error(y_true, y_pred))
+
+
+def mse(y_true, y_pred):
+    return float(mean_squared_error(y_true, y_pred))
+
+
+def r2(y_true, y_pred):
+    return float(r2_score(y_true, y_pred))
+
 
 def get_metrics(dataset_name: str, task_name: str):
     task = get_task(dataset_name, task_name)
 
     if task.task_type == TaskType.REGRESSION:
         return [mae, mse, r2]
-
     elif task.task_type == TaskType.BINARY_CLASSIFICATION:
         return [accuracy, average_precision, f1, roc_auc]
-
     elif task.task_type == TaskType.MULTICLASS_CLASSIFICATION:
         return [accuracy, macro_f1, micro_f1]
     else:

@@ -1,1 +1,270 @@
-"""For running experiments on model with VNs"""
+"""
+For running experiments on model with VNs
+    - Build VirtualNodeConfig and VNExperimentConfig from CLI args
+    - Runs training loop and evals on val/test splits
+"""
+
+from argparse import ArgumentParser
+import math
+import random
+from timeit import default_timer as timer
+from typing import Dict
+
+import numpy as np
+from relbench.base import TaskType
+import torch
+from tqdm import tqdm
+
+from experiments.virtual_nodes.configs import VNExperimentConfig
+from experiments.virtual_nodes.models import VNModel
+from experiments.virtual_nodes.utils import (
+    get_cache_path,
+    get_data,
+    get_loss,
+    get_metrics,
+    get_tune_metric,
+    prepare_vn_data_and_loaders,
+)
+from redelex.data import VirtualNodeConfig
+
+
+def run_experiment(
+    exp_config: VNExperimentConfig,
+    epochs: int = 10,
+    num_neighbors: int = 32,
+    max_steps_per_epoch: int = 2000,
+    tabular_model: str = "resnet",
+    aggr: str = "mean",
+    mlp_norm: str = "batch_norm",
+    seed: int = 42,
+    cache_dir: str = ".cache",
+) -> Dict[str, float]:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}")
+    print(f"Experiment config: {exp_config}")
+
+    dataset_name = exp_config.dataset_name
+    task_name = exp_config.task_name
+
+    # 1. Load dataset, task, and build base pkey-fkey graph
+    cache_path = get_cache_path(dataset_name, task_name, cache_dir)
+    task, data, col_stats_dict = get_data(dataset_name, task_name, str(cache_path))
+
+    loss_fn, out_channels = get_loss(dataset_name, task_name)
+    tune_metric, higher_is_better = get_tune_metric(dataset_name, task_name)
+    metrics = get_metrics(dataset_name, task_name)
+
+    # 2. Prepare VN graph schema and train/val/test NeighborLoaders
+    model_data, model_col_stats, loader_dict = prepare_vn_data_and_loaders(
+        data=data,
+        task=task,
+        col_stats_dict=col_stats_dict,
+        exp_config=exp_config,
+        num_neighbors=num_neighbors,
+    )
+
+    # 3. Initialize VNModel and optimizer
+    model = VNModel(
+        data=model_data,
+        col_stats_dict=model_col_stats,
+        num_layers=exp_config.num_layers,
+        channels=exp_config.channels,
+        out_channels=out_channels,
+        tabular_model=tabular_model,
+        conv_type=exp_config.conv_type,
+        vn_scheme=exp_config.vn_scheme,
+        aggr=aggr,
+        norm=mlp_norm,
+    ).to(device)
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=exp_config.lr)
+
+    def train(split: str = "train") -> float:
+        model.train()
+        loader = loader_dict[split]
+
+        loss_accum = count_accum = 0
+        steps = 0
+        total_steps = min(len(loader), max_steps_per_epoch)
+        for batch in tqdm(loader, total=total_steps, desc="Train"):
+            batch = batch.to(device)
+
+            optimizer.zero_grad()
+            pred = model(batch, task.entity_table)
+            pred = pred.view(-1) if pred.size(1) == 1 else pred
+
+            if pred.size(0) != batch[task.entity_table].batch_size:
+                pred = pred[: batch[task.entity_table].batch_size]
+
+            if task.task_type == TaskType.MULTICLASS_CLASSIFICATION:
+                target = batch[task.entity_table].y.long()
+            else:
+                target = batch[task.entity_table].y.float()
+
+            loss = loss_fn(pred.float(), target)
+            loss.backward()
+            optimizer.step()
+
+            loss_accum += loss.detach().item() * pred.size(0)
+            count_accum += pred.size(0)
+
+            steps += 1
+            if steps >= max_steps_per_epoch:
+                break
+
+        return loss_accum / max(count_accum, 1)
+
+    @torch.no_grad()
+    def test(split: str) -> np.ndarray:
+        model.eval()
+        loader = loader_dict[split]
+
+        pred_list = []
+        for batch in tqdm(loader, desc=f"Eval ({split})"):
+            batch = batch.to(device)
+            pred = model(batch, task.entity_table)
+
+            if task.task_type in [
+                TaskType.BINARY_CLASSIFICATION,
+                TaskType.MULTILABEL_CLASSIFICATION,
+            ]:
+                pred = torch.sigmoid(pred)
+
+            if task.task_type == TaskType.MULTICLASS_CLASSIFICATION:
+                pred = torch.softmax(pred, dim=1)
+
+            pred = pred.view(-1) if pred.size(1) == 1 else pred
+
+            if pred.size(0) != batch[task.entity_table].batch_size:
+                pred = pred[: batch[task.entity_table].batch_size]
+
+            pred_list.append(pred.detach().cpu())
+
+        return torch.cat(pred_list, dim=0).numpy()
+
+    # 4. Epoch training & evaluation loop
+    training_time = 0.0
+    best_val_metric = -math.inf if higher_is_better else math.inf
+    best_metrics: Dict[str, float] = {}
+
+    val_table = task.get_table("val")
+
+    for epoch in range(1, epochs + 1):
+        start = timer()
+        train_loss = train("train")
+        end = timer()
+        training_time += end - start
+
+        val_pred = test("val")
+        val_metrics = task.evaluate(val_pred, val_table, metrics=metrics)
+
+        is_best = (higher_is_better and val_metrics[tune_metric] >= best_val_metric) or (
+            not higher_is_better and val_metrics[tune_metric] <= best_val_metric
+        )
+
+        if is_best:
+            best_val_metric = val_metrics[tune_metric]
+            test_pred = test("test")
+            test_metrics = task.evaluate(test_pred, metrics=metrics)
+            best_metrics = {
+                "best_epoch": epoch,
+                **{f"val_{k}": v for k, v in val_metrics.items()},
+                **{f"test_{k}": v for k, v in test_metrics.items()},
+            }
+
+        print(
+            f"Epoch {epoch:02d} | train_loss: {train_loss:.4f} | "
+            f"val_{tune_metric}: {val_metrics[tune_metric]:.4f} | "
+            f"best_val_{tune_metric}: {best_val_metric:.4f}"
+        )
+
+    print("\n=== Final Best Results ===")
+    for k, v in best_metrics.items():
+        print(f"  {k}: {v}")
+
+    return best_metrics
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser()
+    parser.add_argument("--dataset", type=str, required=True)
+    parser.add_argument("--task", type=str, required=True)
+
+    # Virtual Node topology & connectivity args
+    parser.add_argument(
+        "--vn_application",
+        choices=["none", "static", "batch_transform"],
+        default="batch_transform",
+    )
+    parser.add_argument("--scope", choices=["global", "per_table"], default="per_table")
+    parser.add_argument("--num_vns", type=int, default=1)
+    parser.add_argument(
+        "--vn_graph_type",
+        choices=["none", "schema", "complete", "ring"],
+        default="schema",
+    )
+    parser.add_argument(
+        "--node_connectivity", choices=["all", "partition"], default="all"
+    )
+
+    # GNN & message passing scheme args
+    parser.add_argument("--conv_type", choices=["sage", "gated", "gat"], default="gated")
+    parser.add_argument("--vn_scheme", choices=["vn", "vn_g"], default="vn_g")
+    parser.add_argument(
+        "--tabular_model", choices=["resnet", "linear"], default="linear"
+    )
+    parser.add_argument("--channels", type=int, default=64)
+    parser.add_argument("--num_layers", type=int, default=2)
+    parser.add_argument("--aggr", choices=["mean", "sum", "max"], default="mean")
+    parser.add_argument(
+        "--mlp_norm", choices=["batch_norm", "layer_norm"], default="layer_norm"
+    )
+
+    # Training args
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--batch_size", type=int, default=128)
+    parser.add_argument("--num_neighbors", type=int, default=32)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--cache_dir", type=str, default=".cache")
+
+    args = parser.parse_args()
+
+    vn_cfg = (
+        None
+        if args.vn_application == "none"
+        else VirtualNodeConfig(
+            scope=args.scope,
+            num_vns_per_scope=args.num_vns,
+            vn_graph_type=args.vn_graph_type,
+            node_connectivity=args.node_connectivity,
+        )
+    )
+
+    exp_cfg = VNExperimentConfig(
+        dataset_name=args.dataset,
+        task_name=args.task,
+        vn_config=vn_cfg,
+        vn_application=args.vn_application,
+        conv_type=args.conv_type,
+        vn_scheme=args.vn_scheme,
+        channels=args.channels,
+        num_layers=args.num_layers,
+        batch_size=args.batch_size,
+        lr=args.lr,
+    )
+
+    run_experiment(
+        exp_config=exp_cfg,
+        epochs=args.epochs,
+        num_neighbors=args.num_neighbors,
+        tabular_model=args.tabular_model,
+        aggr=args.aggr,
+        mlp_norm=args.mlp_norm,
+        seed=args.seed,
+        cache_dir=args.cache_dir,
+    )
