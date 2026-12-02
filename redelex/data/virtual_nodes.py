@@ -33,6 +33,7 @@ class VirtualNodeConfig:
     # "ring": VNs connected into a ring/circle
     vn_graph_type: Literal["none", "schema", "complete", "ring"] = "schema"
 
+    # TODO: add number of how many nodes are to be connect to VNs
     # "all": all nodes in scope are connected to each K VNs in that scope
     # "partition": nodes distributed disjointly bewteen K VNs in scope (1 node -> 1 VN)
     node_connectivity: Literal["all", "partition"] = "all"
@@ -91,8 +92,15 @@ def add_virtual_nodes_to_data(
     """Add virtual nodes, their attributes, and connecting edges to a `HeteroData` object.
     - should handle both static graphs (batch size = 1) and disjoint/temporal mini-batches (batch size >= 1)"""
 
-    db_node_types = [nt for nt in data.node_types if not nt.startswith("VN")]
-    db_edge_types = [et for et in data.edge_types if "VN" not in et[1]]
+    # New: filter out node_types that are not present in the bacth (for the whole graph -> still works the same)
+    db_node_types = [
+        nt for nt in data.node_types if not nt.startswith("VN") and data[nt].tf.num_rows > 0
+    ]
+    db_edge_types = [
+        et
+        for et in data.edge_types
+        if "VN" not in et[1] and et[0] in db_node_types and et[2] in db_node_types
+    ]
     K = config.num_vns_per_scope
 
     # Check if data is a batch of disjoint/temporal subgraphs
@@ -121,6 +129,9 @@ def add_virtual_nodes_to_data(
         data[vn_type].tf, vn_col_stats = make_const_tensor_frame(B * K)
         data[vn_type].num_nodes = B * K
         if batch_tensors:
+            # if B = 3 and K = 2 so VNs = [0,1,2,3,4,5]
+            # torch.arrange(B) -> list of subgraphs [0, 1, 2]
+            # repeat_interleave(K) -> [0, 0, 1, 1, 2, 2] -> tells where each VN belongs
             data[vn_type].batch = torch.arange(B).repeat_interleave(K)
         if col_stats_dict is not None:
             col_stats_dict[vn_type] = vn_col_stats

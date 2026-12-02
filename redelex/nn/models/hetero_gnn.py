@@ -22,7 +22,7 @@ class HeteroVNGNN(torch.nn.Module):
         edge_types: List[EdgeType],
         channels: int,
         num_layers: int = 2,
-        # sage -> izotropic (mean/sum)
+        # sage -> isotropic (mean/sum)
         # gated -> impl of GatedGCN from the paper (basic attention 0/1?)
         # gat -> learnable attention (softmax over neighbors)
         conv_type: Literal["sage", "gated", "gat"] = "sage",
