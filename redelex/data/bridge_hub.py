@@ -89,7 +89,7 @@ class BridgeHubGraphBuilder:
             col_to_stype = {"__const__": stype.numerical}
             # For adding edges later
             fkey_dict = {key: df[key] for key in table.fkey_col_to_pkey_table}
-            df = pd.DataFrame({"__conts__": np.ones(len(table.df)), **fkey_dict})
+            df = pd.DataFrame({"__const__": np.ones(len(table.df)), **fkey_dict})
 
         path = (
             None
