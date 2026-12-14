@@ -10,7 +10,7 @@ from torch import Tensor
 from torch_geometric.nn import GATConv, MessagePassing, ResGatedGraphConv, SAGEConv
 from torch_geometric.typing import EdgeType, NodeType
 
-from redelex.nn.layers import HeteroVNConv
+from redelex.nn.layers import HeteroVNConv, HeteroVNModule, ModelVNConfig
 
 
 class HeteroVNGNN(torch.nn.Module):
@@ -30,6 +30,8 @@ class HeteroVNGNN(torch.nn.Module):
         aggr: str = "mean",
         with_norm: bool = True,
         with_residuals: bool = True,
+        model_vn_config: Optional[ModelVNConfig] = None,
+        node_counts: Optional[Dict[NodeType, int]] = None,
     ):
         super().__init__()
         self.channels = channels
@@ -39,6 +41,7 @@ class HeteroVNGNN(torch.nn.Module):
         self.aggr = aggr
         self.with_norm = with_norm
         self.with_residuals = with_residuals
+        self.model_vn_config = model_vn_config
 
         self.convs = torch.nn.ModuleList()
         for _ in range(num_layers):
@@ -47,6 +50,21 @@ class HeteroVNGNN(torch.nn.Module):
                 for edge_type in edge_types
             }
             self.convs.append(HeteroVNConv(convs=edge_convs, scheme=vn_scheme, aggr=aggr))
+
+        # Optional model-level learnable VN modules (one per GNN layer)
+        self.vn_modules = None
+        if model_vn_config is not None:
+            self.vn_modules = torch.nn.ModuleList(
+                [
+                    HeteroVNModule(
+                        node_types=node_types,
+                        channels=channels,
+                        config=model_vn_config,
+                        node_counts=node_counts,
+                    )
+                    for _ in range(num_layers)
+                ]
+            )
 
         self.norms = None
         if with_norm:
@@ -78,6 +96,9 @@ class HeteroVNGNN(torch.nn.Module):
     def reset_parameters(self):
         for conv in self.convs:
             conv.reset_parameters()
+        if self.vn_modules is not None:
+            for vn_mod in self.vn_modules:
+                vn_mod.reset_parameters()
         if self.with_norm and self.norms is not None:
             for norm_dict in self.norms:
                 for norm in norm_dict.values():
@@ -89,9 +110,30 @@ class HeteroVNGNN(torch.nn.Module):
         edge_index_dict: Dict[EdgeType, Tensor],
         num_sampled_nodes_dict: Optional[Dict[NodeType, List[int]]] = None,
         num_sampled_edges_dict: Optional[Dict[EdgeType, List[int]]] = None,
+        batch_dict: Optional[Dict[NodeType, Tensor]] = None,
     ) -> Dict[NodeType, Tensor]:
+        vn_states = None
+
         for layer in range(self.num_layers):
+            # 1. Local heterogenous MP
             x_dict_next = self.convs[layer](x_dict, edge_index_dict)
+
+            # Ensure all node types exist in x_dict_next before VN module
+            for node_type in x_dict:
+                if node_type not in x_dict_next or x_dict_next[node_type] is None:
+                    x_dict_next[node_type] = x_dict[node_type]
+
+            # 2. Optional model-level learnable VN message passing
+            if self.vn_modules is not None:
+                x_dict_next, vn_states = self.vn_modules[layer](
+                    x_dict_next,
+                    batch_dict=batch_dict,
+                    prev_vn_states=vn_states,
+                    scheme=self.vn_scheme,
+                    read_x_dict=x_dict if self.vn_scheme == "vn" else x_dict_next,
+                )
+
+            # 3. Residual connections and per-node LayerNorm
             for node_type in x_dict:
                 x = x_dict_next.get(node_type)
                 if x is None:

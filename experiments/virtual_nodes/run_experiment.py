@@ -26,6 +26,7 @@ from experiments.virtual_nodes.utils import (
     prepare_vn_data_and_loaders,
 )
 from redelex.data import VirtualNodeConfig
+from redelex.nn.layers import ModelVNConfig
 
 
 def run_experiment(
@@ -79,6 +80,7 @@ def run_experiment(
         vn_scheme=exp_config.vn_scheme,
         aggr=aggr,
         norm=mlp_norm,
+        model_vn_config=exp_config.model_vn_config
     ).to(device)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=exp_config.lr)
@@ -197,9 +199,18 @@ if __name__ == "__main__":
     # Virtual Node topology & connectivity args
     parser.add_argument(
         "--vn_application",
-        choices=["none", "static", "batch_transform"],
+        choices=["none", "static", "batch_transform", "model_learnable"],
         default="batch_transform",
     )
+    parser.add_argument(
+        "--vn_count_strategy",
+        choices=["fixed", "ratio", "log", "sqrt"],
+        default="fixed",
+    )
+    parser.add_argument("--nodes_per_vn", type=int, default=300)
+    parser.add_argument("--vn_read_mode", choices=["mean", "attention"], default="attention")
+    parser.add_argument("--vn_write_mode", choices=["add", "gated"], default="gated")
+    parser.add_argument("--inter_table", action="store_true")
     parser.add_argument("--scope", choices=["global", "per_table"], default="per_table")
     parser.add_argument("--num_vns", type=int, default=1)
     parser.add_argument(
@@ -235,20 +246,35 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     vn_cfg = (
-        None
-        if args.vn_application == "none"
-        else VirtualNodeConfig(
+        VirtualNodeConfig(
             scope=args.scope,
             num_vns_per_scope=args.num_vns,
             vn_graph_type=args.vn_graph_type,
             node_connectivity=args.node_connectivity,
         )
+        if args.vn_application in ("static", "batch_transform")
+        else None
+    )
+
+    model_vn_cfg = (
+        ModelVNConfig(
+            scope=args.scope,
+            num_vns=args.num_vns,
+            vn_count_strategy=args.vn_count_strategy,
+            nodes_per_vn=args.nodes_per_vn,
+            read_mode=args.vn_read_mode,
+            write_mode=args.vn_write_mode,
+            inter_table=args.inter_table,
+        )
+        if args.vn_application == "model_learnable"
+        else None
     )
 
     exp_cfg = VNExperimentConfig(
         dataset_name=args.dataset,
         task_name=args.task,
         vn_config=vn_cfg,
+        model_vn_config=model_vn_cfg,
         vn_application=args.vn_application,
         conv_type=args.conv_type,
         vn_scheme=args.vn_scheme,

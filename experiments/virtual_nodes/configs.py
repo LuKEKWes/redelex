@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, Optional
 
 from redelex.data.virtual_nodes import VirtualNodeConfig
+from redelex.nn.layers import ModelVNConfig
 
 
 @dataclass
@@ -15,7 +16,12 @@ class VNExperimentConfig:
     dataset_name: str
     task_name: str
     vn_config: Optional[VirtualNodeConfig] = None
-    vn_application: Literal["none", "static", "batch_transform"] = "batch_transform"
+    model_vn_config: Optional[ModelVNConfig] = None
+    # "none": No VNs
+    # "static": Static injection of VNs into the whole graph
+    # "batch_transform": Static injection into batches
+    # "model_learnable": Dynamic adding VNs into model layers
+    vn_application: Literal["none", "static", "batch_transform", "model_learnable"] = "batch_transform"
     conv_type: Literal["sage", "gated", "gat"] = "gated"
     vn_scheme: Literal["vn", "vn_g"] = "vn_g"
     channels: int = 128

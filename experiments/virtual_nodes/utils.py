@@ -198,16 +198,20 @@ def get_data(
         db = dataset.get_db(upto_test_timestamp=False)
 
     convert_timedelta(db)
-    db_interface = (
-        RemoteDBInterface(dataset.remote_url)
-        if isinstance(dataset, DBDataset)
-        else RelbenchDBInterface(dataset)
-    )
-    db_interface.connect()
-    attribute_schema = get_attribute_schema(
-        f"{cache_path}/attribute_schema.json", db, db_schema=db_interface.get_schema()
-    )
-    db_interface.close()
+    schema_path = Path(f"{cache_path}/attribute_schema.json")
+    if schema_path.exists():
+        attribute_schema = get_attribute_schema(str(schema_path), db)
+    else:
+        db_interface = (
+            RemoteDBInterface(dataset.remote_url)
+            if isinstance(dataset, DBDataset)
+            else RelbenchDBInterface(dataset)
+        )
+        db_interface.connect()
+        attribute_schema = get_attribute_schema(
+            str(schema_path), db, db_schema=db_interface.get_schema()
+        )
+        db_interface.close()
 
     data, col_stats_dict = make_pkey_fkey_graph(
         db,
@@ -262,8 +266,8 @@ def prepare_vn_data_and_loaders(
     """Prepare HeteroData. col_stats_dict and train/val/test NeighborLoaders"""
     is_temporal = is_temporal_task(task)
 
-    # No VNs :(
-    if exp_config.vn_application == "none" or exp_config.vn_config is None:
+    # No VNs or model-level VNs (model-level doesnt transform data)
+    if exp_config.vn_application in ("none", "model_learnable"):
         loader_data = data
         model_data = data
         model_col_stats = col_stats_dict

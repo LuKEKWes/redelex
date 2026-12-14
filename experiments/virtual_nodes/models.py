@@ -1,6 +1,6 @@
 """End-to-end RDL model"""
 
-from typing import Any, Dict, Literal
+from typing import Any, Dict, Literal, Optional
 
 import torch
 from relbench.modeling.nn import HeteroEncoder, HeteroTemporalEncoder
@@ -13,6 +13,7 @@ from torch_geometric.typing import NodeType
 
 from redelex.nn.encoders import LinearRowEncoder
 from redelex.nn.models import HeteroVNGNN
+from redelex.nn.layers import ModelVNConfig
 
 class VNModel(torch.nn.Module):
     """Full RDL architecture using HeteroVNGNN"""
@@ -29,7 +30,8 @@ class VNModel(torch.nn.Module):
         aggr: str = "mean",
         norm: str = "batch_norm",
         with_norm: bool = True,
-        with_residuals: bool = True
+        with_residuals: bool = True,
+        model_vn_config: Optional[ModelVNConfig] = None,
     ): 
         super().__init__()
 
@@ -64,6 +66,8 @@ class VNModel(torch.nn.Module):
             channels=channels,
         )
 
+        node_counts = {nt: data[nt].tf.num_rows for nt in data.node_types}
+
         # My new GNN model instead of graphSAGE
         self.gnn = HeteroVNGNN(
             node_types=data.node_types,
@@ -75,6 +79,8 @@ class VNModel(torch.nn.Module):
             aggr=aggr,
             with_norm=with_norm,
             with_residuals=with_residuals,
+            model_vn_config=model_vn_config,
+            node_counts=node_counts
         )
 
         self.head = MLP(
@@ -113,6 +119,7 @@ class VNModel(torch.nn.Module):
             batch.edge_index_dict,
             batch.num_sampled_nodes_dict,
             batch.num_sampled_edges_dict,
+            batch_dict=batch.batch_dict
         )
 
         if hasattr(batch[entity_table], "seed_time"):

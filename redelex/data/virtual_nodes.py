@@ -25,12 +25,19 @@ class VirtualNodeConfig:
     # "global": K VNs for the whole graph
     # "per_table": K VNs per table
     scope: Literal["global", "per_table"] = "per_table"
-    num_vns_per_scope: int = 1  # K
+    num_vns_per_scope: int = 1  # K - for fixed no of VNs
+
+    # Proposed change:
+    # "fixed": Fixed number of VNs (K)
+    # "ratio": Max capacity of VN
+    # "log": Logarithmic number of VNs
+    # vn_count_strategy: Literal["fixed", "ratio", "log", "sqrt"] = "fixed"
+    # nodes_per_vn: int = 16 # VN capacity
 
     # "none": no edges between VNs
     # "schema": edges between VNs copy the PK-FK edges by schema graph
     # "complete": all VNs connected between each other
-    # "ring": VNs connected into a ring/circle
+    # "ring": VNs connected into a ring/circle #TODO: remove this slop
     vn_graph_type: Literal["none", "schema", "complete", "ring"] = "schema"
 
     # TODO: add number of how many nodes are to be connect to VNs
