@@ -257,7 +257,8 @@ def prepare_vn_data_and_loaders(
     col_stats_dict: Dict[str, Dict[str, Dict[StatType, Any]]],
     exp_config: VNExperimentConfig,
     num_neighbors: int = 32,
-    num_workers: int = 0
+    num_workers: int = 0,
+    disjoint: bool = True
 ) -> Tuple[
     HeteroData,
     Dict[str, Dict[str, Dict[StatType, Any]]],
@@ -312,6 +313,7 @@ def prepare_vn_data_and_loaders(
             time_attr="time" if is_temporal else None,
             input_nodes=table_input.nodes,
             input_time=table_input.time if is_temporal else None,
+            disjoint=True if is_temporal else disjoint,
             transform=transform,
             batch_size=exp_config.batch_size,
             temporal_strategy="uniform",
