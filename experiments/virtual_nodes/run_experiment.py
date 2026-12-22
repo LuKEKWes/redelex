@@ -215,7 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("--num_vns", type=int, default=1)
     parser.add_argument(
         "--vn_graph_type",
-        choices=["none", "schema", "complete", "ring"],
+        choices=["none", "schema", "complete"],
         default="schema",
     )
     parser.add_argument(
@@ -249,6 +249,8 @@ if __name__ == "__main__":
         VirtualNodeConfig(
             scope=args.scope,
             num_vns_per_scope=args.num_vns,
+            vn_count_strategy=args.vn_count_strategy,
+            nodes_per_vn=args.nodes_per_vn,
             vn_graph_type=args.vn_graph_type,
             node_connectivity=args.node_connectivity,
         )

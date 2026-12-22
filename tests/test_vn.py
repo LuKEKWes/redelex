@@ -83,16 +83,16 @@ def test_add_per_table_schema_vn(hetero_graph):
     data.validate()
 
 
-def test_add_multi_vn_partition_and_ring(hetero_graph):
+def test_add_multi_vn_partition_and_complete(hetero_graph):
     """
-    More VNs (4) with partitioned node connectivity and ring intra-VN conectivity
+    More VNs (4) with partitioned node connectivity and complete intra-VN connectivity
     """
     data, col_stats_dict = hetero_graph
     K = 4
     config = VirtualNodeConfig(
         scope="global",
         num_vns_per_scope=K,
-        vn_graph_type="ring",
+        vn_graph_type="complete",
         node_connectivity="partition",
     )
 
@@ -103,24 +103,119 @@ def test_add_multi_vn_partition_and_ring(hetero_graph):
     assert u2vn.shape == (2, N_USERS)
     assert set(u2vn[1].tolist()) == {0, 1, 2, 3}
 
-    # Ring of K=4 VNs has 8 directed edges
+    # Complete graph of K=4 VNs has K * (K - 1) = 12 directed edges
     vn2vn = data["VN", "VN2VN", "VN"].edge_index
-    assert vn2vn.shape == (2, 2 * K)
+    assert vn2vn.shape == (2, K * (K - 1))
 
     data.validate()
 
 
 def test_build_intra_vn_edges_modes():
     """
-    Test of helper func build_intra_vn_edges for complete, ring and bogos modes
+    Test of helper func build_intra_vn_edges for complete, K<=1, and invalid modes
     """
-    # K = 4 -> 12 edges
+    # K = 4 -> 12 directed edges; K = 1 -> 0 edges
     assert build_intra_vn_edges(4, "complete").shape == (2, 12)
-    # K = 2 -> should behave as "complete" so 2
-    assert build_intra_vn_edges(2, "ring").shape == (2, 2)
+    assert build_intra_vn_edges(1, "complete").shape == (2, 0)
 
+    # "ring" and unknown modes must raise ValueError
+    with pytest.raises(ValueError, match="not recognized"):
+        build_intra_vn_edges(4, "ring")
     with pytest.raises(ValueError, match="not recognized"):
         build_intra_vn_edges(5, "bogos_binted")
+
+
+def test_adaptive_vn_count_strategies(hetero_graph):
+    """Verify ratio, log, and sqrt adaptive VN counts with asymmetric K_src != K_dst."""
+    data, col_stats_dict = hetero_graph
+
+    # ratio with nodes_per_vn=20: users (20) -> K=1, visits (30) -> K=2
+    cfg_ratio = VirtualNodeConfig(
+        scope="per_table",
+        num_vns_per_scope=4,
+        vn_count_strategy="ratio",
+        nodes_per_vn=20,
+        vn_graph_type="complete",
+        node_connectivity="all",
+    )
+    d_ratio, _ = add_virtual_nodes_to_data(data.clone(), cfg_ratio, dict(col_stats_dict))
+    assert d_ratio["VN_users"].tf.num_rows == 1
+    assert d_ratio["VN_visits"].tf.num_rows == 2
+    assert ("VN_users", "VN2VN", "VN_users") not in d_ratio.edge_types
+    assert d_ratio["VN_visits", "VN2VN", "VN_visits"].edge_index.shape == (2, 2)
+    assert d_ratio["VN_visits", "VN2VN_VN_visits_VN_users", "VN_users"].edge_index.shape == (
+        2,
+        2 * 1,
+    )
+    d_ratio.validate()
+
+    # sqrt with nodes_per_vn=20: users (20) -> ceil(sqrt(1))=1, visits (30) -> ceil(sqrt(1.5))=2
+    cfg_sqrt = VirtualNodeConfig(
+        scope="per_table",
+        num_vns_per_scope=4,
+        vn_count_strategy="sqrt",
+        nodes_per_vn=20,
+        vn_graph_type="schema",
+    )
+    d_sqrt, _ = add_virtual_nodes_to_data(data.clone(), cfg_sqrt)
+    assert d_sqrt["VN_users"].tf.num_rows == 1
+    assert d_sqrt["VN_visits"].tf.num_rows == 2
+    assert d_sqrt["VN_visits", "VN_f2p_FK_users", "VN_users"].edge_index.shape == (2, 2)
+    d_sqrt.validate()
+
+    # log capped by K_max=3: floor(log2(20))=4 -> capped at 3
+    cfg_log = VirtualNodeConfig(
+        scope="global",
+        num_vns_per_scope=3,
+        vn_count_strategy="log",
+        vn_graph_type="none",
+    )
+    d_log, _ = add_virtual_nodes_to_data(data.clone(), cfg_log)
+    assert d_log["VN"].tf.num_rows == 3
+    d_log.validate()
+
+
+def test_adaptive_vn_asymmetric_batch_transform_no_leakage(hetero_graph):
+    """Verify repeat_edges_for_batches isolates subgraphs when K_src != K_dst."""
+    data, _ = hetero_graph
+    B = 4
+    # Force asymmetric K: users -> 1 VN, visits -> 3 VNs
+    node_counts = {"users": 20, "visits": 60}
+    config = VirtualNodeConfig(
+        scope="per_table",
+        num_vns_per_scope=4,
+        vn_count_strategy="ratio",
+        nodes_per_vn=20,
+        vn_graph_type="schema",
+        node_connectivity="all",
+    )
+    loader = NeighborLoader(
+        data,
+        num_neighbors=[2, 2],
+        input_nodes="users",
+        input_time=data["users"].time,
+        time_attr="time",
+        batch_size=B,
+        transform=AddVirtualNodesTransform(config, node_counts=node_counts),
+    )
+
+    batch = next(iter(loader))
+    assert batch["VN_users"].tf.num_rows == B * 1
+    assert batch["VN_visits"].tf.num_rows == B * 3
+    assert batch["VN_visits", "VN_f2p_FK_users", "VN_users"].edge_index.shape == (
+        2,
+        B * 3 * 1,
+    )
+
+    # Every asymmetric inter-VN edge must stay strictly inside the same subgraph b
+    vn_src, vn_dst = batch["VN_visits", "VN_f2p_FK_users", "VN_users"].edge_index
+    assert torch.equal(batch["VN_visits"].batch[vn_src], batch["VN_users"].batch[vn_dst])
+
+    # Every node-to-VN edge must stay strictly inside the same subgraph b
+    v2vn_src, v2vn_dst = batch["visits", "n2VN", "VN_visits"].edge_index
+    assert torch.equal(batch["visits"].batch[v2vn_src], batch["VN_visits"].batch[v2vn_dst])
+
+    batch.validate()
 
 
 def test_virtual_node_transform_with_loader(hetero_graph):

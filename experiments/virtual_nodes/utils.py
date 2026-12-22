@@ -10,6 +10,8 @@ import json
 
 from pathlib import Path
 
+from functools import lru_cache
+import relbench
 
 import torch
 from torch.nn import BCEWithLogitsLoss, L1Loss, CrossEntropyLoss
@@ -51,6 +53,15 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
+@lru_cache(maxsize=8)
+def load_dataset_and_task(dataset_name: str, task_name: str):
+    """Load dataset and task from either ReDeLEx CTU registry or RelBench 3.0 (HuggingFace)."""
+    if dataset_name.startswith("rel-"):
+        dataset = relbench.load_dataset(dataset_name)
+        task = dataset.load_task(task_name)
+        return dataset, task
+    return get_dataset(dataset_name), get_task(dataset_name, task_name)
+
 
 def get_text_embedder(
     embedder_name: str, device: Optional[torch.device] = None
@@ -89,7 +100,7 @@ def get_attribute_schema(
 
 
 def get_cache_path(dataset_name: str, task_name: str, cache_dir: str):
-    task = get_task(dataset_name, task_name)
+    _, task = load_dataset_and_task(dataset_name, task_name)
     if isinstance(task, mixins.ModifyDBTaskMixin):
         return Path(f"{cache_dir}/{dataset_name}/{task_name}")
 
@@ -138,7 +149,7 @@ def r2(y_true, y_pred):
 
 
 def get_metrics(dataset_name: str, task_name: str):
-    task = get_task(dataset_name, task_name)
+    _, task = load_dataset_and_task(dataset_name, task_name)
 
     if task.task_type == TaskType.REGRESSION:
         return [mae, mse, r2]
@@ -151,7 +162,7 @@ def get_metrics(dataset_name: str, task_name: str):
 
 
 def get_tune_metric(dataset_name: str, task_name: str):
-    task = get_task(dataset_name, task_name)
+    _, task = load_dataset_and_task(dataset_name, task_name)
 
     if task.task_type == TaskType.BINARY_CLASSIFICATION:
         return "roc_auc", True
@@ -166,7 +177,7 @@ def get_tune_metric(dataset_name: str, task_name: str):
 
 
 def get_loss(dataset_name: str, task_name: str):
-    task = get_task(dataset_name, task_name)
+    _, task = load_dataset_and_task(dataset_name, task_name)
 
     if task.task_type == TaskType.BINARY_CLASSIFICATION:
         return BCEWithLogitsLoss(), 1
@@ -190,10 +201,11 @@ def get_data(
     aggregate_neighbors: bool = False,
     text_embedder_name: str = "glove",
 ):
-    dataset = get_dataset(dataset_name)
-    task = get_task(dataset_name, task_name)
+    dataset, task = load_dataset_and_task(dataset_name, task_name)
     if isinstance(task, mixins.ModifyDBTaskMixin):
         db = task.make_modified_db(inplace=False)
+    elif hasattr(task, "get_db"):
+        db = task.get_db(upto_test_timestamp=False)
     else:
         db = dataset.get_db(upto_test_timestamp=False)
 
@@ -313,7 +325,7 @@ def prepare_vn_data_and_loaders(
             time_attr="time" if is_temporal else None,
             input_nodes=table_input.nodes,
             input_time=table_input.time if is_temporal else None,
-            disjoint=True if is_temporal else disjoint,
+            disjoint= True if is_temporal else disjoint,
             transform=transform,
             batch_size=exp_config.batch_size,
             temporal_strategy="uniform",
