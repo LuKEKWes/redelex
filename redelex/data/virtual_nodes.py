@@ -9,12 +9,9 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-import numpy as np
-import pandas as pd
 import torch
 from torch import Tensor
 from torch_frame import TensorFrame, stype
-from torch_frame.data import Dataset
 from torch_frame.data.stats import StatType
 from torch_geometric.data import HeteroData
 
@@ -53,12 +50,20 @@ def make_const_tensor_frame(
     num_rows: int, device: Optional[torch.device] = None
 ) -> Tuple[TensorFrame, Dict[StatType, Any]]:
     """Create a 1-column constant TensorFrame so VNs pass through HeteroEncoder."""
-    df = pd.DataFrame({"__const__": np.ones(num_rows, dtype=np.float32)})
-    dataset = Dataset(df=df, col_to_stype={"__const__": stype.numerical}).materialize(
-        device=device
+    tf = TensorFrame(
+        feat_dict={
+            stype.numerical: torch.ones((num_rows, 1), dtype=torch.float32, device=device)
+        },
+        col_names_dict={stype.numerical: ["__const__"]},
     )
-
-    return dataset.tensor_frame, dataset.col_stats
+    col_stats = {
+        "__const__": {
+            StatType.MEAN: 1.0,
+            StatType.STD: 0.0,
+            StatType.QUANTILES: [1.0, 1.0, 1.0, 1.0, 1.0],
+        }
+    }
+    return tf, col_stats
 
 
 def compute_num_vns_per_vn_type(
@@ -113,23 +118,27 @@ def compute_num_vns_per_vn_type(
     return result
 
 
-def build_intra_vn_edges(K: int, mode: str = "complete") -> Tensor:
+def build_intra_vn_edges(
+    K: int, mode: str = "complete", device: Optional[torch.device] = None
+) -> Tensor:
     """Build directed all-pairs edges (without self-loops) among K VNs of the same type."""
     if mode != "complete":
         raise ValueError(f"Mode {mode} not recognized!")
     if K <= 1:
-        return torch.empty((2, 0), dtype=torch.long)
+        return torch.empty((2, 0), dtype=torch.long, device=device)
 
-    src = torch.arange(K).repeat_interleave(K)
-    dst = torch.arange(K).repeat(K)
+    src = torch.arange(K, device=device).repeat_interleave(K)
+    dst = torch.arange(K, device=device).repeat(K)
     mask = src != dst
     return torch.stack([src[mask], dst[mask]], dim=0)
 
 
-def build_all_pairs_edges(K_src: int, K_dst: int) -> Tensor:
+def build_all_pairs_edges(
+    K_src: int, K_dst: int, device: Optional[torch.device] = None
+) -> Tensor:
     """Build complete bipartite edges between K_src source VNs and K_dst target VNs."""
-    src = torch.arange(K_src).repeat_interleave(K_dst)
-    dst = torch.arange(K_dst).repeat(K_src)
+    src = torch.arange(K_src, device=device).repeat_interleave(K_dst)
+    dst = torch.arange(K_dst, device=device).repeat(K_src)
 
     return torch.stack([src, dst], dim=0)
 
@@ -192,6 +201,8 @@ def add_virtual_nodes_to_data(
     else:
         raise ValueError(f"Config scope wrong: {config.scope}")
 
+    device = batch_tensors[0].device if batch_tensors else None
+
     k_per_vn = compute_num_vns_per_vn_type(
         data=data,
         db_node_types=db_node_types,
@@ -204,11 +215,11 @@ def add_virtual_nodes_to_data(
     # Create TensorFrame with B * K_vn rows and one constant column per vn_type
     for vn_type in vn_types:
         K_vn = k_per_vn[vn_type]
-        data[vn_type].tf, vn_col_stats = make_const_tensor_frame(B * K_vn)
+        data[vn_type].tf, vn_col_stats = make_const_tensor_frame(B * K_vn, device=device)
         data[vn_type].num_nodes = B * K_vn
         if batch_tensors:
             # Assign each block of K_vn virtual nodes to its subgraph index 0..B-1
-            data[vn_type].batch = torch.arange(B).repeat_interleave(K_vn)
+            data[vn_type].batch = torch.arange(B, device=device).repeat_interleave(K_vn)
         if col_stats_dict is not None:
             col_stats_dict[vn_type] = vn_col_stats
 
@@ -223,16 +234,16 @@ def add_virtual_nodes_to_data(
         if hasattr(data[table], "batch") and data[table].batch is not None:
             node_batch = data[table].batch
         else:
-            node_batch = torch.zeros(num_nodes, dtype=torch.long)
+            node_batch = torch.zeros(num_nodes, dtype=torch.long, device=device)
 
         if config.node_connectivity == "all":
             # Each normal node connects to all K_vn virtual nodes in its subgraph
-            node_idx = torch.arange(num_nodes).repeat_interleave(K_vn)
+            node_idx = torch.arange(num_nodes, device=device).repeat_interleave(K_vn)
             vn_offset = (node_batch * K_vn).repeat_interleave(K_vn)
-            vn_idx = torch.arange(K_vn).repeat(num_nodes) + vn_offset
+            vn_idx = torch.arange(K_vn, device=device).repeat(num_nodes) + vn_offset
         elif config.node_connectivity == "partition":
             # Each normal node connects to exactly one VN in its subgraph
-            node_idx = torch.arange(num_nodes)
+            node_idx = torch.arange(num_nodes, device=device)
             vn_idx = (node_idx % K_vn) + (node_batch * K_vn)
         else:
             raise ValueError(f"Config node connectivity wrong: {config.node_connectivity}")
@@ -249,7 +260,7 @@ def add_virtual_nodes_to_data(
         for vn_type in vn_types:
             K_vn = k_per_vn[vn_type]
             if K_vn > 1:
-                base_intra = build_intra_vn_edges(K_vn, "complete")
+                base_intra = build_intra_vn_edges(K_vn, "complete", device=device)
                 data[vn_type, "VN2VN", vn_type].edge_index = repeat_edges_for_batches(
                     base_intra, K_vn, B
                 )
@@ -261,19 +272,19 @@ def add_virtual_nodes_to_data(
                 vn_src = table_to_vn_type[src]
                 vn_dst = table_to_vn_type[dst]
                 K_src, K_dst = k_per_vn[vn_src], k_per_vn[vn_dst]
-                base_inter = build_all_pairs_edges(K_src, K_dst)
-                data[vn_src, f"VN_{rel_name}", vn_dst].edge_index = (
-                    repeat_edges_for_batches(base_inter, K_src, B, K_dst)
-                )
+                base_inter = build_all_pairs_edges(K_src, K_dst, device=device)
+                data[
+                    vn_src, f"VN_{rel_name}", vn_dst
+                ].edge_index = repeat_edges_for_batches(base_inter, K_src, B, K_dst)
 
         elif config.vn_graph_type == "complete":
             for vn_src in vn_types:
                 for vn_dst in vn_types:
                     if vn_src != vn_dst:
                         K_src, K_dst = k_per_vn[vn_src], k_per_vn[vn_dst]
-                        base_inter = build_all_pairs_edges(K_src, K_dst)
-                        data[vn_src, f"VN2VN_{vn_src}_{vn_dst}", vn_dst].edge_index = (
-                            repeat_edges_for_batches(base_inter, K_src, B, K_dst)
-                        )
+                        base_inter = build_all_pairs_edges(K_src, K_dst, device=device)
+                        data[
+                            vn_src, f"VN2VN_{vn_src}_{vn_dst}", vn_dst
+                        ].edge_index = repeat_edges_for_batches(base_inter, K_src, B, K_dst)
 
     return data, col_stats_dict

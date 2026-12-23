@@ -5,10 +5,16 @@ For running experiments on model with VNs
 """
 
 from argparse import ArgumentParser
+import copy
+from dataclasses import asdict
+import json
 import math
+import os
+from pathlib import Path
 import random
+import sys
 from timeit import default_timer as timer
-from typing import Dict
+from typing import Dict, Optional
 
 import numpy as np
 from relbench.base import TaskType
@@ -39,10 +45,16 @@ def run_experiment(
     mlp_norm: str = "batch_norm",
     seed: int = 42,
     cache_dir: str = ".cache",
+    num_workers: int = 0,
+    weight_decay: float = 0.0,
+    grad_clip: float = 1.0,
+    output_json: Optional[str] = None,
 ) -> Dict[str, float]:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
@@ -66,6 +78,7 @@ def run_experiment(
         col_stats_dict=col_stats_dict,
         exp_config=exp_config,
         num_neighbors=num_neighbors,
+        num_workers=num_workers
     )
 
     # 3. Initialize VNModel and optimizer
@@ -83,7 +96,10 @@ def run_experiment(
         model_vn_config=exp_config.model_vn_config
     ).to(device)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=exp_config.lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=exp_config.lr, weight_decay=weight_decay)
+
+    # disable progress bars in non-interactive runs (SLURM) -> cleaner logs
+    disable_tqdm = not sys.stderr.isatty()
 
     def train(split: str = "train") -> float:
         model.train()
@@ -92,7 +108,7 @@ def run_experiment(
         loss_accum = count_accum = 0
         steps = 0
         total_steps = min(len(loader), max_steps_per_epoch)
-        for batch in tqdm(loader, total=total_steps, desc="Train"):
+        for batch in tqdm(loader, total=total_steps, desc="Train", disable=disable_tqdm):
             batch = batch.to(device)
 
             optimizer.zero_grad()
@@ -109,6 +125,9 @@ def run_experiment(
 
             loss = loss_fn(pred.float(), target)
             loss.backward()
+            # stop exploding gradients
+            if grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
 
             loss_accum += loss.detach().item() * pred.size(0)
@@ -126,7 +145,7 @@ def run_experiment(
         loader = loader_dict[split]
 
         pred_list = []
-        for batch in tqdm(loader, desc=f"Eval ({split})"):
+        for batch in tqdm(loader, desc=f"Eval ({split})", disable=disable_tqdm):
             batch = batch.to(device)
             pred = model(batch, task.entity_table)
 
@@ -151,42 +170,83 @@ def run_experiment(
     # 4. Epoch training & evaluation loop
     training_time = 0.0
     best_val_metric = -math.inf if higher_is_better else math.inf
-    best_metrics: Dict[str, float] = {}
+    best_epoch = -1
+    best_val_metrics: Dict[str, float] = {}
+    best_state_dict = None
 
     val_table = task.get_table("val")
 
     for epoch in range(1, epochs + 1):
         start = timer()
         train_loss = train("train")
-        end = timer()
-        training_time += end - start
+        training_time += timer() - start
+
+        if not math.isfinite(train_loss):
+            print(f"Epoch {epoch:02d} | NaN/Inf train_loss detected, stopping early.", flush=True)
+            break
 
         val_pred = test("val")
+        if not np.isfinite(val_pred).all():
+            print(f"Epoch {epoch:02d} | NaN/Inf val_pred detected, stopping early.", flush=True)
+            break
+
         val_metrics = task.evaluate(val_pred, val_table, metrics=metrics)
+        cur_val = val_metrics[tune_metric]
 
-        is_best = (higher_is_better and val_metrics[tune_metric] >= best_val_metric) or (
-            not higher_is_better and val_metrics[tune_metric] <= best_val_metric
+        is_best = (higher_is_better and cur_val >= best_val_metric) or (
+            not higher_is_better and cur_val <= best_val_metric
         )
-
         if is_best:
-            best_val_metric = val_metrics[tune_metric]
-            test_pred = test("test")
-            test_metrics = task.evaluate(test_pred, metrics=metrics)
-            best_metrics = {
-                "best_epoch": epoch,
-                **{f"val_{k}": v for k, v in val_metrics.items()},
-                **{f"test_{k}": v for k, v in test_metrics.items()},
-            }
+            best_val_metric = cur_val
+            best_epoch = epoch
+            best_val_metrics = {f"val_{k}": float(v) for k, v in val_metrics.items()}
+            best_state_dict = copy.deepcopy(model.state_dict())
 
         print(
             f"Epoch {epoch:02d} | train_loss: {train_loss:.4f} | "
-            f"val_{tune_metric}: {val_metrics[tune_metric]:.4f} | "
-            f"best_val_{tune_metric}: {best_val_metric:.4f}"
+            f"val_{tune_metric}: {cur_val:.4f} | "
+            f"best_val_{tune_metric}: {best_val_metric:.4f}",
+            flush=True,
         )
 
-    print("\n=== Final Best Results ===")
+    # 5. Evaluate test split ONCE using the best validation checkpoint
+    best_metrics: Dict[str, float] = {}
+    if best_state_dict is not None:
+        model.load_state_dict(best_state_dict)
+        test_pred = test("test")
+        test_metrics = task.evaluate(test_pred, metrics=metrics)
+        best_metrics = {
+            "best_epoch": best_epoch,
+            "num_params": sum(p.numel() for p in model.parameters() if p.requires_grad),
+            "training_time_s": round(training_time, 2),
+            **best_val_metrics,
+            **{f"test_{k}": float(v) for k, v in test_metrics.items()},
+        }
+
+    print("\n=== Final Best Results ===", flush=True)
     for k, v in best_metrics.items():
-        print(f"  {k}: {v}")
+        print(f"  {k}: {v}", flush=True)
+
+    # 6. Optionally save config + metrics atomically to JSON
+    if output_json is not None:
+        out_path = Path(output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "config": asdict(exp_config),
+            "tabular_model": tabular_model,
+            "aggr": aggr,
+            "mlp_norm": mlp_norm,
+            "num_neighbors": num_neighbors,
+            "weight_decay": weight_decay,
+            "grad_clip": grad_clip,
+            "seed": seed,
+            "metrics": best_metrics,
+        }
+        tmp_path = f"{output_json}.tmp.{os.getpid()}"
+        with open(tmp_path, "w") as f:
+            json.dump(payload, f, indent=2)
+        os.replace(tmp_path, output_json)
+        print(f"Saved results to {output_json}", flush=True)
 
     return best_metrics
 
@@ -242,6 +302,11 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cache_dir", type=str, default=".cache")
+    parser.add_argument("--max_steps_per_epoch", type=int, default=2000)
+    parser.add_argument("--num_workers", type=int, default=0)
+    parser.add_argument("--weight_decay", type=float, default=0.0)
+    parser.add_argument("--grad_clip", type=float, default=1.0)
+    parser.add_argument("--output_json", type=str, default=None)
 
     args = parser.parse_args()
 
@@ -290,9 +355,14 @@ if __name__ == "__main__":
         exp_config=exp_cfg,
         epochs=args.epochs,
         num_neighbors=args.num_neighbors,
+        max_steps_per_epoch=args.max_steps_per_epoch,
         tabular_model=args.tabular_model,
         aggr=args.aggr,
         mlp_norm=args.mlp_norm,
         seed=args.seed,
         cache_dir=args.cache_dir,
+        num_workers=args.num_workers,
+        weight_decay=args.weight_decay,
+        grad_clip=args.grad_clip,
+        output_json=args.output_json,
     )

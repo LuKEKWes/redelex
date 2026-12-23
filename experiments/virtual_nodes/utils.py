@@ -3,6 +3,7 @@ Utility functions for experiments
 - mostly a copy of experiments/original/utils.py
 """
 
+import os
 import copy
 from typing import Any, Dict, Optional, Tuple
 
@@ -92,9 +93,13 @@ def get_attribute_schema(
             attribute_schema = guess_schema(db, db_schema, task=task)
         else:
             attribute_schema = guess_schema(db, task=task)
+
+        # Atomic write for attribute_schema.json
         Path(schema_cache_path).parent.mkdir(parents=True, exist_ok=True)
-        with open(schema_cache_path, "w") as f:
+        tmp_path = f"{schema_cache_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w") as f:
             json.dump(attribute_schema, f, indent=2, default=str)
+        os.replace(tmp_path, schema_cache_path)
 
     return attribute_schema
 
@@ -225,11 +230,23 @@ def get_data(
         )
         db_interface.close()
 
+    # Skip loading GloveTextEmbedder when materialized/*.pt is already cached
+    materialized_dir = Path(f"{cache_path}/materialized")
+    all_cached = all(
+        (materialized_dir / f"{tname}.pt").exists() for tname in db.table_dict
+    )
+    if all_cached:
+        def _unused_embedder(_):
+            raise RuntimeError("Text embedder should not be called when cache exists.")
+        text_embedder = _unused_embedder
+    else:
+        text_embedder = get_text_embedder(text_embedder_name)
+
     data, col_stats_dict = make_pkey_fkey_graph(
         db,
         col_to_stype_dict=attribute_schema,
-        text_embedder=get_text_embedder(text_embedder_name),
-        cache_dir=f"{cache_path}/materialized",
+        text_embedder=text_embedder,
+        cache_dir=str(materialized_dir),
     )
 
     if entity_table_only and aggregate_neighbors:
