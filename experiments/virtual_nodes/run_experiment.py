@@ -37,7 +37,7 @@ from redelex.nn.layers import ModelVNConfig
 
 def run_experiment(
     exp_config: VNExperimentConfig,
-    epochs: int = 10,
+    epochs: int = 20,
     num_neighbors: int = 32,
     max_steps_per_epoch: int = 2000,
     tabular_model: str = "resnet",
@@ -49,6 +49,9 @@ def run_experiment(
     weight_decay: float = 0.0,
     grad_clip: float = 1.0,
     output_json: Optional[str] = None,
+    mlflow_uri: Optional[str] = None,
+    mlflow_experiment: str = "virtual_nodes",
+    run_name: Optional[str] = None,
 ) -> Dict[str, float]:
     random.seed(seed)
     np.random.seed(seed)
@@ -176,52 +179,106 @@ def run_experiment(
 
     val_table = task.get_table("val")
 
-    for epoch in range(1, epochs + 1):
-        start = timer()
-        train_loss = train("train")
-        training_time += timer() - start
+    # MLflow logging
+    use_mlflow = mlflow_uri is not None
+    if use_mlflow:
+        import mlflow
+        mlflow.set_tracking_uri(mlflow_uri)
+        mlflow.set_experiment(mlflow_experiment)
+        mlflow.start_run(run_name=run_name)
+        
+    try:
+        #MLflow logging
+        if use_mlflow:
+            #Flatten config into scalar params for MLflow
+            flat_params = {
+                "dataset": dataset_name,
+                "task": task_name,
+                "vn_application": exp_config.vn_application,
+                "conv_type": exp_config.conv_type,
+                "vn_scheme": exp_config.vn_scheme,
+                "channels": exp_config.channels,
+                "num_layers": exp_config.num_layers,
+                "batch_size": exp_config.batch_size,
+                "lr": exp_config.lr,
+                "epochs": epochs,
+                "num_neighbors": num_neighbors,
+                "tabular_model": tabular_model,
+                "aggr": aggr,
+                "mlp_norm": mlp_norm,
+                "weight_decay": weight_decay,
+                "grad_clip": grad_clip,
+                "seed": seed,
+            }
+            if exp_config.vn_config is not None:
+                flat_params.update({f"vn_{k}": v for k, v in asdict(exp_config.vn_config).items()})
+            if exp_config.model_vn_config is not None:
+                flat_params.update({f"mvn_{k}": v for k, v in asdict(exp_config.model_vn_config).items()})
+            mlflow.log_params(flat_params)
 
-        if not math.isfinite(train_loss):
-            print(f"Epoch {epoch:02d} | NaN/Inf train_loss detected, stopping early.", flush=True)
-            break
 
-        val_pred = test("val")
-        if not np.isfinite(val_pred).all():
-            print(f"Epoch {epoch:02d} | NaN/Inf val_pred detected, stopping early.", flush=True)
-            break
+        for epoch in range(1, epochs + 1):
+            start = timer()
+            train_loss = train("train")
+            training_time += timer() - start
 
-        val_metrics = task.evaluate(val_pred, val_table, metrics=metrics)
-        cur_val = val_metrics[tune_metric]
+            if not math.isfinite(train_loss):
+                print(f"Epoch {epoch:02d} | NaN/Inf train_loss detected, stopping early.", flush=True)
+                break
 
-        is_best = (higher_is_better and cur_val >= best_val_metric) or (
-            not higher_is_better and cur_val <= best_val_metric
-        )
-        if is_best:
-            best_val_metric = cur_val
-            best_epoch = epoch
-            best_val_metrics = {f"val_{k}": float(v) for k, v in val_metrics.items()}
-            best_state_dict = copy.deepcopy(model.state_dict())
+            val_pred = test("val")
+            if not np.isfinite(val_pred).all():
+                print(f"Epoch {epoch:02d} | NaN/Inf val_pred detected, stopping early.", flush=True)
+                break
 
-        print(
-            f"Epoch {epoch:02d} | train_loss: {train_loss:.4f} | "
-            f"val_{tune_metric}: {cur_val:.4f} | "
-            f"best_val_{tune_metric}: {best_val_metric:.4f}",
-            flush=True,
-        )
+            val_metrics = task.evaluate(val_pred, val_table, metrics=metrics)
+            #MLflow logging
+            if use_mlflow:
+                mlflow.log_metrics(
+                    {"train_loss": train_loss, **{f"val_{k}": float(v) for k, v in val_metrics.items()}},
+                    step=epoch,
+                )
+            cur_val = val_metrics[tune_metric]
 
-    # 5. Evaluate test split ONCE using the best validation checkpoint
-    best_metrics: Dict[str, float] = {}
-    if best_state_dict is not None:
-        model.load_state_dict(best_state_dict)
-        test_pred = test("test")
-        test_metrics = task.evaluate(test_pred, metrics=metrics)
-        best_metrics = {
-            "best_epoch": best_epoch,
-            "num_params": sum(p.numel() for p in model.parameters() if p.requires_grad),
-            "training_time_s": round(training_time, 2),
-            **best_val_metrics,
-            **{f"test_{k}": float(v) for k, v in test_metrics.items()},
-        }
+            is_best = (higher_is_better and cur_val >= best_val_metric) or (
+                not higher_is_better and cur_val <= best_val_metric
+            )
+            if is_best:
+                best_val_metric = cur_val
+                best_epoch = epoch
+                best_val_metrics = {f"val_{k}": float(v) for k, v in val_metrics.items()}
+                best_state_dict = copy.deepcopy(model.state_dict())
+
+            print(
+                f"Epoch {epoch:02d} | train_loss: {train_loss:.4f} | "
+                f"val_{tune_metric}: {cur_val:.4f} | "
+                f"best_val_{tune_metric}: {best_val_metric:.4f}",
+                flush=True,
+            )
+
+        # 5. Evaluate test split ONCE using the best validation checkpoint
+        best_metrics: Dict[str, float] = {}
+        if best_state_dict is not None:
+            model.load_state_dict(best_state_dict)
+            test_pred = test("test")
+            test_metrics = task.evaluate(test_pred, metrics=metrics)
+            best_metrics = {
+                "best_epoch": best_epoch,
+                "num_params": sum(p.numel() for p in model.parameters() if p.requires_grad),
+                "training_time_s": round(training_time, 2),
+                **best_val_metrics,
+                **{f"test_{k}": float(v) for k, v in test_metrics.items()},
+            }
+            
+        #MLflow logging
+        if use_mlflow and best_metrics:
+            mlflow.log_metrics({
+                (k if k.startswith(("best_", "test_", "num_", "training_")) else f"best_{k}"): float(v)
+                for k, v in best_metrics.items()
+            })
+    finally:
+        if use_mlflow:
+            mlflow.end_run()
 
     print("\n=== Final Best Results ===", flush=True)
     for k, v in best_metrics.items():
@@ -296,7 +353,7 @@ if __name__ == "__main__":
     )
 
     # Training args
-    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch_size", type=int, default=128)
     parser.add_argument("--num_neighbors", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -304,9 +361,14 @@ if __name__ == "__main__":
     parser.add_argument("--cache_dir", type=str, default=".cache")
     parser.add_argument("--max_steps_per_epoch", type=int, default=2000)
     parser.add_argument("--num_workers", type=int, default=0)
-    parser.add_argument("--weight_decay", type=float, default=0.0)
+    parser.add_argument("--weight_decay", type=float, default=1e-4)
     parser.add_argument("--grad_clip", type=float, default=1.0)
     parser.add_argument("--output_json", type=str, default=None)
+
+    # MLflow logging
+    parser.add_argument("--mlflow_uri", type=str, default=None)
+    parser.add_argument("--mlflow_experiment", type=str, default="virtual_nodes")
+    parser.add_argument("--run_name", type=str, default=None)
 
     args = parser.parse_args()
 
@@ -365,4 +427,7 @@ if __name__ == "__main__":
         weight_decay=args.weight_decay,
         grad_clip=args.grad_clip,
         output_json=args.output_json,
+        mlflow_uri=args.mlflow_uri,
+        mlflow_experiment=args.mlflow_experiment,
+        run_name=args.run_name,
     )
