@@ -10,6 +10,14 @@ from torch_frame.nn import ResNet
 from torch_geometric.data import HeteroData
 from torch_geometric.nn import MLP
 from torch_geometric.typing import NodeType
+from torch_frame import NAStrategy, stype
+from torch_frame.nn.encoder import (
+    EmbeddingEncoder,
+    LinearEmbeddingEncoder,
+    LinearEncoder,
+    MultiCategoricalEmbeddingEncoder,
+    TimestampEncoder,
+)
 
 from redelex.nn.encoders import LinearRowEncoder
 from redelex.nn.models import HeteroVNGNN
@@ -48,6 +56,16 @@ class VNModel(torch.nn.Module):
             
         encoder_cls, encoder_kwargs = get_tabular_model(tabular_model)
 
+        # NaN values to column mean (0 after standardization)
+        # prevent NaN gradients during backprop
+        default_stype_encoder_cls_kwargs = {
+            stype.categorical: (EmbeddingEncoder, {}),
+            stype.numerical: (LinearEncoder, {"na_strategy": NAStrategy.MEAN}),
+            stype.multicategorical: (MultiCategoricalEmbeddingEncoder, {}),
+            stype.embedding: (LinearEmbeddingEncoder, {}),
+            stype.timestamp: (TimestampEncoder, {}),
+        }
+
         self.encoder = HeteroEncoder(
             channels=channels,
             node_to_col_names_dict={
@@ -57,6 +75,7 @@ class VNModel(torch.nn.Module):
             node_to_col_stats=col_stats_dict,
             torch_frame_model_cls=encoder_cls,
             torch_frame_model_kwargs=encoder_kwargs,
+            default_stype_encoder_cls_kwargs=default_stype_encoder_cls_kwargs,
         )
 
         self.temporal_encoder = HeteroTemporalEncoder(
