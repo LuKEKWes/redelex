@@ -48,6 +48,7 @@ def run_experiment(
     num_workers: int = 0,
     weight_decay: float = 0.0,
     grad_clip: float = 1.0,
+    dropout: float = 0.0,
     output_json: Optional[str] = None,
     mlflow_uri: Optional[str] = None,
     mlflow_experiment: str = "virtual_nodes",
@@ -96,10 +97,11 @@ def run_experiment(
         vn_scheme=exp_config.vn_scheme,
         aggr=aggr,
         norm=mlp_norm,
-        model_vn_config=exp_config.model_vn_config
+        model_vn_config=exp_config.model_vn_config,
+        dropout=dropout
     ).to(device)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=exp_config.lr, weight_decay=weight_decay)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=exp_config.lr, weight_decay=weight_decay)
 
     # disable progress bars in non-interactive runs (SLURM) -> cleaner logs
     disable_tqdm = not sys.stderr.isatty()
@@ -208,6 +210,7 @@ def run_experiment(
                 "mlp_norm": mlp_norm,
                 "weight_decay": weight_decay,
                 "grad_clip": grad_clip,
+                "dropout": dropout,
                 "seed": seed,
             }
             if exp_config.vn_config is not None:
@@ -296,6 +299,7 @@ def run_experiment(
             "num_neighbors": num_neighbors,
             "weight_decay": weight_decay,
             "grad_clip": grad_clip,
+            "dropout": dropout,
             "seed": seed,
             "metrics": best_metrics,
         }
@@ -351,6 +355,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mlp_norm", choices=["batch_norm", "layer_norm"], default="layer_norm"
     )
+    parser.add_argument("--dropout", type=float, default=0.0)
 
     # Training args
     parser.add_argument("--epochs", type=int, default=20)
@@ -430,4 +435,5 @@ if __name__ == "__main__":
         mlflow_uri=args.mlflow_uri,
         mlflow_experiment=args.mlflow_experiment,
         run_name=args.run_name,
+        dropout=args.dropout
     )

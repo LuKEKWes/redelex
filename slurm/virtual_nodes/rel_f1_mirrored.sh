@@ -81,13 +81,14 @@ python -u -m experiments.virtual_nodes.run_experiment \
     --dataset "${DATASET}" \
     --task "${TASK}" \
     --tabular_model linear \
-    --channels 32 \
+    --channels 64 \
     --num_layers 2 \
     --num_neighbors 32 \
     --mlp_norm layer_norm \
-    --epochs 30 \
-    --batch_size 64 \
-    --lr 1e-4 \
+    --dropout 0.1 \
+    --epochs 25 \
+    --batch_size 128 \
+    --lr 3e-4 \
     --weight_decay 1e-2 \
     --grad_clip 1.0 \
     --num_workers "${SLURM_CPUS_PER_GPU}" \

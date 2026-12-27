@@ -49,11 +49,13 @@ class HeteroVNModule(torch.nn.Module):
         channels: int,
         config: ModelVNConfig,
         node_counts: Optional[Dict[NodeType, int]] = None,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.node_types = list(node_types)
         self.channels = channels
         self.config = config
+        self.dropout = torch.nn.Dropout(dropout)
 
         # VN keys and compute K for VNs
         self.vn_keys = ["global"] if config.scope == "global" else list(self.node_types)
@@ -99,7 +101,7 @@ class HeteroVNModule(torch.nn.Module):
         if config.inter_table and config.scope == "per_table":
             num_heads = 4 if channels % 4 == 0 else 1
             self.inter_table_attn = torch.nn.MultiheadAttention(
-                embed_dim=channels, num_heads=num_heads, batch_first=True
+                embed_dim=channels, num_heads=num_heads, dropout=dropout, batch_first=True
             )
             self.inter_table_norm = torch.nn.LayerNorm(channels)
 
@@ -299,7 +301,7 @@ class HeteroVNModule(torch.nn.Module):
                 )  # [N, K]
                 msg = (w.unsqueeze(-1) * vn_per_node).sum(dim=1)  # [N, C]
 
-            msg = self.write_proj[nt](msg)
+            msg = self.dropout(self.write_proj[nt](msg))
 
             if self.config.write_mode == "add":
                 out_dict[nt] = x + msg

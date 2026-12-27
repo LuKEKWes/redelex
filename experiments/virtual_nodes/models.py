@@ -40,8 +40,10 @@ class VNModel(torch.nn.Module):
         with_norm: bool = True,
         with_residuals: bool = True,
         model_vn_config: Optional[ModelVNConfig] = None,
+        dropout: float = 0.0
     ): 
         super().__init__()
+        self.dropout = torch.nn.Dropout(dropout)
 
         def get_tabular_model(tabular_model: str):
             if tabular_model == "resnet":
@@ -99,7 +101,8 @@ class VNModel(torch.nn.Module):
             with_norm=with_norm,
             with_residuals=with_residuals,
             model_vn_config=model_vn_config,
-            node_counts=node_counts
+            node_counts=node_counts,
+            dropout=dropout,
         )
 
         self.head = MLP(
@@ -107,6 +110,7 @@ class VNModel(torch.nn.Module):
             out_channels=out_channels,
             norm=norm,
             num_layers=1,
+            dropout=dropout
         )
 
         self.reset_parameters()

@@ -32,6 +32,7 @@ class HeteroVNGNN(torch.nn.Module):
         with_residuals: bool = True,
         model_vn_config: Optional[ModelVNConfig] = None,
         node_counts: Optional[Dict[NodeType, int]] = None,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.channels = channels
@@ -42,6 +43,7 @@ class HeteroVNGNN(torch.nn.Module):
         self.with_norm = with_norm
         self.with_residuals = with_residuals
         self.model_vn_config = model_vn_config
+        self.dropout = torch.nn.Dropout(dropout)
 
         self.convs = torch.nn.ModuleList()
         for _ in range(num_layers):
@@ -61,6 +63,7 @@ class HeteroVNGNN(torch.nn.Module):
                         channels=channels,
                         config=model_vn_config,
                         node_counts=node_counts,
+                        dropout=dropout,
                     )
                     for _ in range(num_layers)
                 ]
@@ -140,7 +143,9 @@ class HeteroVNGNN(torch.nn.Module):
                     x_dict_next[node_type] = x_dict[node_type]
                     continue
                 if self.with_residuals:
-                    x = x + x_dict[node_type]
+                    x = x_dict[node_type] + self.dropout(x)
+                else:
+                    x = self.dropout(x)
                 if self.with_norm and self.norms is not None:
                     x = self.norms[layer][node_type](x)
                 x_dict_next[node_type] = x
