@@ -46,11 +46,11 @@ class VNModel(torch.nn.Module):
         def get_tabular_model(tabular_model: str):
             if tabular_model == "resnet":
                 return ResNet, {
-                    "channels": 128,
+                    "channels": channels,
                     "num_layers": 4,
                 }
             elif tabular_model == "linear":
-                return LinearRowEncoder, {"channels": 128}
+                return LinearRowEncoder, {"channels": channels}
             else:
                 raise ValueError(f"Unknown tabular_model: {tabular_model}")
             
