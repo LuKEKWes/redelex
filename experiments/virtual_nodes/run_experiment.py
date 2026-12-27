@@ -19,6 +19,7 @@ from typing import Dict, Optional
 import numpy as np
 from relbench.base import TaskType
 import torch
+torch.multiprocessing.set_sharing_strategy("file_system")
 from tqdm import tqdm
 
 from experiments.virtual_nodes.configs import VNExperimentConfig
@@ -188,7 +189,8 @@ def run_experiment(
         mlflow.set_tracking_uri(mlflow_uri)
         mlflow.set_experiment(mlflow_experiment)
         mlflow.start_run(run_name=run_name)
-        
+
+    run_status = "FINISHED"   
     try:
         #MLflow logging
         if use_mlflow:
@@ -279,9 +281,12 @@ def run_experiment(
                 (k if k.startswith(("best_", "test_", "num_", "training_")) else f"best_{k}"): float(v)
                 for k, v in best_metrics.items()
             })
+    except BaseException:
+        run_status = "FAILED"
+        raise
     finally:
         if use_mlflow:
-            mlflow.end_run()
+            mlflow.end_run(status=run_status)
 
     print("\n=== Final Best Results ===", flush=True)
     for k, v in best_metrics.items():
