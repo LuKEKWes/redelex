@@ -317,7 +317,8 @@ def prepare_vn_data_and_loaders(
         model_data, model_col_stats = add_virtual_nodes_to_data(
             copy.copy(data), exp_config.vn_config, copy.deepcopy(col_stats_dict)
         )
-        vn_transform = AddVirtualNodesTransform(exp_config.vn_config)
+        node_counts = {nt: data[nt].tf.num_rows for nt in data.node_types}
+        vn_transform = AddVirtualNodesTransform(exp_config.vn_config, node_counts=node_counts)
 
     else:
         raise ValueError(f"Unknown vn_application: {exp_config.vn_application}")

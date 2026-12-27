@@ -19,7 +19,7 @@ class ModelVNConfig:
 
     # "fixed": fixed no of nodes connected to VN, dictated by num_vns
     # "ratio": ceil(N_T / nodes_per_vn), capped by num_vns
-    # "log": floor(log2(N_T)), capped by num_vns
+    # "log": ceil(1 + N_T / nodes_per_vn), capped by num_vns
     # "sqrt": ceil(sqrt(N_T / nodes_per_vn)), capped by num_vns
     vn_count_strategy: Literal["fixed", "ratio", "log", "sqrt"] = "fixed"
 
@@ -139,7 +139,7 @@ class HeteroVNModule(torch.nn.Module):
                 if strat == "ratio":
                     k = math.ceil(n / cap)
                 elif strat == "log":
-                    k = int(math.floor(math.log2(n)))
+                    k = math.ceil(math.log2(1 + n / cap))
                 elif strat == "sqrt":
                     k = math.ceil(math.sqrt(n / cap))
                 else:

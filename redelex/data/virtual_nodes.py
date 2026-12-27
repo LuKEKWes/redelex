@@ -29,7 +29,7 @@ class VirtualNodeConfig:
 
     # "fixed": always num_vns_per_scope VNs
     # "ratio": ceil(N_T / nodes_per_vn), capped by num_vns_per_scope
-    # "log": floor(log2(N_T)), capped by num_vns_per_scope
+    # "log": ceil(log(1 + n / nodes_per_vn)), capped by num_vns_per_scope
     # "sqrt": ceil(sqrt(N_T / nodes_per_vn)), capped by num_vns_per_scope
     vn_count_strategy: Literal["fixed", "ratio", "log", "sqrt"] = "fixed"
 
@@ -107,7 +107,7 @@ def compute_num_vns_per_vn_type(
         if strat == "ratio":
             k = math.ceil(n / cap)
         elif strat == "log":
-            k = int(math.floor(math.log2(n)))
+            k = math.ceil(math.log2(1 + n / cap))
         elif strat == "sqrt":
             k = math.ceil(math.sqrt(n / cap))
         else:

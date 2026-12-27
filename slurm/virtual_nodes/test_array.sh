@@ -25,7 +25,8 @@ EXPERIMENT_NAME="vn_smoke_test"
 EXPERIMENT_ID="${EXPERIMENT_NAME}_${SLURM_ARRAY_JOB_ID}"
 
 # Switch to "http://potato.felk.cvut.cz:2222" once Jakub confirms / curl succeeds
-MLFLOW_TRACKING_URI="file:///mnt/personal/${USER}/redelex/mlruns"
+# MLFLOW_TRACKING_URI="file:///mnt/personal/${USER}/redelex/mlruns"
+MLFLOW_TRACKING_URI="http://potato.felk.cvut.cz:2222"
 
 DATASET="rel-f1"
 TASK="driver-top3"
