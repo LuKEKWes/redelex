@@ -257,6 +257,7 @@ class HeteroVNModule(torch.nn.Module):
                 vn_states[nt] = self._pool_group(x, b_vec, nt, num_graphs)
         return vn_states
 
+    # TODO: Could add filter to MultiHeadAttention for empty tables
     def _exchange_inter_table(
         self,
         vn_states: Dict[str, Tensor],
